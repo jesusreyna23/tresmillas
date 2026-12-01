@@ -97,7 +97,7 @@ class _CarteraPageState extends State<CarteraPage> {
     try {
       final res = await http
           .get(Uri.parse("${ApiConfig.usuarioSaldoUrl}/$_userId/saldo"))
-          .timeout(const Duration(seconds: 4));
+          .timeout(ApiConfig.requestTimeout);
       if (res.statusCode == 200) {
         final data = json.decode(res.body);
         if (data["status"] == "ok" && data["usuario"] != null) {
@@ -116,7 +116,7 @@ class _CarteraPageState extends State<CarteraPage> {
     try {
       final res = await http
           .get(Uri.parse("${ApiConfig.pagosHistorialUrl}/$_userId"))
-          .timeout(const Duration(seconds: 4));
+          .timeout(ApiConfig.requestTimeout);
       if (res.statusCode == 200) {
         final List<dynamic> data = json.decode(res.body);
         if (data.isNotEmpty && mounted) {
@@ -180,7 +180,7 @@ class _CarteraPageState extends State<CarteraPage> {
             headers: {"Content-Type": "application/json"},
             body: json.encode(body),
           )
-          .timeout(const Duration(seconds: 15));
+          .timeout(ApiConfig.requestTimeout);
 
       final data = json.decode(response.body);
 
@@ -252,7 +252,7 @@ class _CarteraPageState extends State<CarteraPage> {
               "nombre": _nombre,
             }),
           )
-          .timeout(const Duration(seconds: 10));
+          .timeout(ApiConfig.requestTimeout);
 
       final data = json.decode(response.body);
 

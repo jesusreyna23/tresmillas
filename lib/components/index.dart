@@ -20,13 +20,33 @@ class Index extends StatefulWidget {
 class _IndexState extends State<Index> {
   int _selectedIndex = 0;
   String _userName = "Explorador";
+  int _unreadNotif = 0;
   late Future<Map<String, List<Map<String, dynamic>>>> futureSecciones;
 
   @override
   void initState() {
     super.initState();
     _cargarUsuario();
+    _cargarUnreadNotif();
     futureSecciones = fetchSecciones();
+  }
+
+  Future<void> _cargarUnreadNotif() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final uid = prefs.getString("token") ?? prefs.getString("userId") ?? "1";
+      final res = await http
+          .get(Uri.parse("${ApiConfig.notificacionesUrl}/$uid"))
+          .timeout(ApiConfig.requestTimeout);
+      if (res.statusCode == 200) {
+        final data = json.decode(res.body);
+        if (mounted) {
+          setState(() {
+            _unreadNotif = (data["unreadCount"] as num?)?.toInt() ?? 0;
+          });
+        }
+      }
+    } catch (_) {}
   }
 
   Future<void> _cargarUsuario() async {
@@ -43,7 +63,7 @@ class _IndexState extends State<Index> {
     try {
       final response = await http
           .get(Uri.parse(ApiConfig.lugaresUrl))
-          .timeout(const Duration(seconds: 8));
+          .timeout(ApiConfig.requestTimeout);
 
       if (response.statusCode == 200) {
         final List data = json.decode(response.body);
@@ -336,6 +356,49 @@ class _IndexState extends State<Index> {
                               ),
                             ],
                           ),
+                        ),
+                        IconButton(
+                          icon: Stack(
+                            clipBehavior: Clip.none,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(8),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFF59E0B).withOpacity(0.12),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: const Icon(
+                                  Icons.notifications_outlined,
+                                  color: Color(0xFFF59E0B),
+                                  size: 20,
+                                ),
+                              ),
+                              if (_unreadNotif > 0)
+                                Positioned(
+                                  top: -3,
+                                  right: -3,
+                                  child: Container(
+                                    padding: const EdgeInsets.all(4),
+                                    decoration: const BoxDecoration(
+                                      color: Color(0xFFEF4444),
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: Text(
+                                      _unreadNotif > 9 ? "9+" : "$_unreadNotif",
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 9,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                          onPressed: () async {
+                            await Navigator.pushNamed(context, "/notificaciones");
+                            _cargarUnreadNotif();
+                          },
                         ),
                         IconButton(
                           icon: Container(

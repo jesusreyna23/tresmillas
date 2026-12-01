@@ -1,9 +1,14 @@
 class ApiConfig {
-  // Ajusta la dirección IP de tu servidor backend según tu entorno:
-  // - Para dispositivo físico por Wi-Fi o red local: "http://192.168.68.111:3000" (IP activa en esta máquina)
-  // - Para emulador Android estándar: "http://10.0.2.2:3000"
-  // - Para Flutter Web / Windows / macOS local: "http://localhost:3000"
-  static const String baseUrl = "http://192.168.68.111:3000";
+  // Apunta por defecto al backend desplegado en Render.
+  // Se puede sobrescribir al compilar con --dart-define=API_URL=...
+  static const String _rawBaseUrl = String.fromEnvironment(
+    'API_URL',
+    defaultValue: 'https://tresmillas.onrender.com',
+  );
+  static const String baseUrl = _rawBaseUrl;
+
+  // Timeout amplio para tolerar cold starts del plan gratuito de Render (30-50s)
+  static const Duration requestTimeout = Duration(seconds: 45);
 
   static const String healthUrl = "$baseUrl/health";
   static const String loginUrl = "$baseUrl/login";
@@ -18,4 +23,11 @@ class ApiConfig {
   static const String pagosHistorialUrl = "$baseUrl/api/pagos/historial";
   static const String pagosConfigUrl = "$baseUrl/api/pagos/config";
   static const String usuarioSaldoUrl = "$baseUrl/api/usuarios";
+
+  // Endpoints de Perfil, Tiendas, Productos, Compras y Notificaciones
+  static const String usuariosUrl = "$baseUrl/api/usuarios";
+  static const String tiendasUrl = "$baseUrl/api/tiendas";
+  static const String productosUrl = "$baseUrl/api/productos";
+  static const String comprasUrl = "$baseUrl/api/compras";
+  static const String notificacionesUrl = "$baseUrl/api/notificaciones";
 }

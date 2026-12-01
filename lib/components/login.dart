@@ -48,7 +48,7 @@ class _LoginPageState extends State<LoginPage> {
               "password": _passCtrl.text,
             }),
           )
-          .timeout(const Duration(seconds: 10));
+          .timeout(ApiConfig.requestTimeout);
 
       final data = json.decode(response.body);
 
@@ -80,7 +80,7 @@ class _LoginPageState extends State<LoginPage> {
         _showErrorSnackBar(errorMsg);
       }
     } catch (e) {
-      _showErrorSnackBar("No se pudo conectar con el servidor. Revisa tu conexión de red o la IP configurada.");
+      _showErrorSnackBar("No se pudo conectar con el servidor. Si está iniciando, intenta de nuevo en unos segundos.");
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }

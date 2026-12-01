@@ -1,15 +1,29 @@
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'package:flutter_application_1/flutter/services/api_config.dart';
 import 'package:flutter_application_1/components/cartera.dart';
 import 'package:flutter_application_1/components/index.dart';
 import 'package:flutter_application_1/components/login.dart';
 import 'package:flutter_application_1/components/maps.dart';
+import 'package:flutter_application_1/components/mi_tienda.dart';
+import 'package:flutter_application_1/components/notificaciones.dart';
 import 'package:flutter_application_1/components/perfil.dart';
+import 'package:flutter_application_1/components/perfil_funciones.dart';
 import 'package:flutter_application_1/components/puestos.dart';
 import 'package:flutter_application_1/components/registro.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+void _warmUpBackend() {
+  // Despierta el servidor en Render en segundo plano sin bloquear la UI
+  http
+      .get(Uri.parse(ApiConfig.healthUrl))
+      .timeout(ApiConfig.requestTimeout)
+      .then((_) {}, onError: (_) {});
+}
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  _warmUpBackend();
   final prefs = await SharedPreferences.getInstance();
   final token = prefs.getString('token');
 
@@ -99,6 +113,11 @@ class MyApp extends StatelessWidget {
         "/mapa": (context) => const YelpPuestosPage(),
         "/puestos": (context) => const PuestosPage(),
         "/cartera": (context) => const CarteraPage(),
+        "/mi-tienda": (context) => const MiTiendaPage(),
+        "/notificaciones": (context) => const NotificacionesPage(),
+        "/seguridad": (context) => const SeguridadPage(),
+        "/ayuda": (context) => const CentroAyudaPage(),
+        "/configuracion": (context) => const ConfiguracionPage(),
       },
     );
   }

@@ -36,7 +36,7 @@ class _PuestosPageState extends State<PuestosPage> {
       // 1. Intentar obtener los puestos desde la API de nuestro servidor MySQL
       final response = await http
           .get(Uri.parse(ApiConfig.puestosUrl))
-          .timeout(const Duration(seconds: 6));
+          .timeout(ApiConfig.requestTimeout);
 
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
@@ -374,7 +374,7 @@ class _PuestosPageState extends State<PuestosPage> {
                                             "distancia": "0.4 km",
                                           }),
                                         )
-                                        .timeout(const Duration(seconds: 8));
+                                        .timeout(ApiConfig.requestTimeout);
 
                                     if (response.statusCode == 201 || response.statusCode == 200) {
                                       navigator.pop();
