@@ -1,0 +1,5 @@
+mejora las funciones de la app 
+ agregando que hagas funcionar los procesos que estan el la seccion de perfil, 
+agrega una seccion donde puedan registrar una tienda y
+tambien agreguen productos con precios.
+modifica para las notificaciones de compras o ventas dependiendo de quien lo coompra o lo vende

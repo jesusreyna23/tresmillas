@@ -13,7 +13,14 @@ const db = require("./db/conection");
 const { MercadoPagoConfig, Payment, Preference } = require("mercadopago");
 
 const app = express();
-app.use(cors());
+app.set("trust proxy", 1);
+app.use(
+  cors({
+    origin: process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(",").map((s) => s.trim()) : "*",
+    methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"],
+  })
+);
 app.use(express.json());
 
 // -------------------------------------------------------------
@@ -266,6 +273,7 @@ app.post("/location", async (req, res) => {
 app.post(["/puestos", "/api/puestos"], async (req, res) => {
   try {
     const {
+      usuario_id,
       nombre,
       categoria,
       direccion,
@@ -306,13 +314,18 @@ app.post(["/puestos", "/api/puestos"], async (req, res) => {
     const cleanUrl = (url && url.trim()) || `https://maps.google.com/?q=${encodeURIComponent(cleanNombre + " " + cleanDireccion)}`;
     const cleanSeccion = (seccion && seccion.trim()) || "Puestos";
 
+    const parsedUsuarioId = usuario_id !== undefined && usuario_id !== null && String(usuario_id).trim() !== ""
+      ? Number(usuario_id)
+      : null;
+
     const insertSql = `
       INSERT INTO puestos (
-        nombre, categoria, direccion, telefono, imagen, rating, distancia, lat, lng, horario, url, seccion
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        usuario_id, nombre, categoria, direccion, telefono, imagen, rating, distancia, lat, lng, horario, url, seccion
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `;
 
     const [result] = await db.query(insertSql, [
+      Number.isFinite(parsedUsuarioId) ? parsedUsuarioId : null,
       cleanNombre,
       cleanCategoria,
       cleanDireccion,
@@ -329,6 +342,7 @@ app.post(["/puestos", "/api/puestos"], async (req, res) => {
 
     const nuevoPuesto = {
       id: result.insertId,
+      usuario_id: Number.isFinite(parsedUsuarioId) ? parsedUsuarioId : null,
       nombre: cleanNombre,
       categoria: cleanCategoria,
       direccion: cleanDireccion,
@@ -824,7 +838,10 @@ app.post("/api/pagos/crear-preferencia", async (req, res) => {
       });
     }
 
-    const hostBase = getLocalIps()[0] ? `http://${getLocalIps()[0]}:${PORT}` : `http://localhost:${PORT}`;
+    const hostBase =
+      process.env.APP_URL ||
+      process.env.RENDER_EXTERNAL_URL ||
+      `${req.protocol}://${req.get("host")}`;
 
     const preferenceData = {
       body: {
@@ -998,6 +1015,387 @@ app.get("/api/pagos/retorno", async (req, res) => {
     </body>
     </html>
   `);
+});
+
+// -------------------------------------------------------------
+// 8. Perfil de Usuario y Seguridad de la Cuenta
+// -------------------------------------------------------------
+app.get("/api/usuarios/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const [rows] = await db.query(
+      "SELECT id, email, nombre, COALESCE(foto_url, '') AS foto_url, COALESCE(saldo, 0.00) AS saldo, fecha_creacion FROM usuarios WHERE id = ?",
+      [id]
+    );
+    if (rows.length === 0) {
+      return res.status(404).json({ status: "error", message: "Usuario no encontrado" });
+    }
+    res.json({ status: "ok", usuario: rows[0] });
+  } catch (err) {
+    res.status(500).json({ status: "error", message: "Error al obtener perfil", error: err.message });
+  }
+});
+
+app.put("/api/usuarios/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { nombre, foto_url } = req.body;
+
+    if (!nombre || typeof nombre !== "string" || nombre.trim().length === 0) {
+      return res.status(400).json({ status: "error", message: "El nombre es obligatorio" });
+    }
+
+    const cleanNombre = nombre.trim();
+    const cleanFoto = (foto_url && String(foto_url).trim()) || "";
+
+    const [result] = await db.query(
+      "UPDATE usuarios SET nombre = ?, foto_url = ? WHERE id = ?",
+      [cleanNombre, cleanFoto, id]
+    );
+
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ status: "error", message: "Usuario no encontrado" });
+    }
+
+    res.json({
+      status: "ok",
+      message: "Perfil actualizado correctamente ✅",
+      usuario: { id: Number(id), nombre: cleanNombre, foto_url: cleanFoto },
+    });
+  } catch (err) {
+    res.status(500).json({ status: "error", message: "Error al actualizar perfil", error: err.message });
+  }
+});
+
+app.put("/api/usuarios/:id/password", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { currentPassword, newPassword } = req.body;
+
+    if (!currentPassword || !newPassword) {
+      return res.status(400).json({
+        status: "error",
+        message: "Debes ingresar la contraseña actual y la nueva contraseña",
+      });
+    }
+
+    if (String(newPassword).length < 6) {
+      return res.status(400).json({
+        status: "error",
+        message: "La nueva contraseña debe tener al menos 6 caracteres",
+      });
+    }
+
+    const [rows] = await db.query("SELECT id, password FROM usuarios WHERE id = ?", [id]);
+    if (rows.length === 0) {
+      return res.status(404).json({ status: "error", message: "Usuario no encontrado" });
+    }
+
+    const match = await bcrypt.compare(String(currentPassword), rows[0].password);
+    if (!match) {
+      return res.status(401).json({
+        status: "error",
+        message: "La contraseña actual es incorrecta",
+      });
+    }
+
+    const hashed = await bcrypt.hash(String(newPassword), 10);
+    await db.query("UPDATE usuarios SET password = ? WHERE id = ?", [hashed, id]);
+
+    res.json({ status: "ok", message: "Contraseña actualizada correctamente 🔒" });
+  } catch (err) {
+    res.status(500).json({ status: "error", message: "Error al cambiar contraseña", error: err.message });
+  }
+});
+
+// -------------------------------------------------------------
+// 9. Tiendas del Usuario y Productos con Precios
+// -------------------------------------------------------------
+app.get("/api/usuarios/:id/tiendas", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const [rows] = await db.query(
+      "SELECT * FROM puestos WHERE usuario_id = ? ORDER BY id DESC",
+      [id]
+    );
+    res.json(rows);
+  } catch (err) {
+    res.status(500).json({ status: "error", message: "Error al obtener tiendas del usuario", error: err.message });
+  }
+});
+
+app.get("/api/tiendas/:tiendaId/productos", async (req, res) => {
+  try {
+    const { tiendaId } = req.params;
+    const [rows] = await db.query(
+      "SELECT * FROM productos WHERE tienda_id = ? ORDER BY id DESC",
+      [tiendaId]
+    );
+    res.json(rows);
+  } catch (err) {
+    res.status(500).json({ status: "error", message: "Error al obtener productos", error: err.message });
+  }
+});
+
+app.post("/api/tiendas/:tiendaId/productos", async (req, res) => {
+  try {
+    const { tiendaId } = req.params;
+    const { nombre, descripcion, precio, imagen, usuario_id } = req.body;
+
+    if (!nombre || typeof nombre !== "string" || nombre.trim().length === 0) {
+      return res.status(400).json({ status: "error", message: "El nombre del producto es obligatorio" });
+    }
+
+    const parsedPrecio = Number(precio);
+    if (!Number.isFinite(parsedPrecio) || parsedPrecio <= 0) {
+      return res.status(400).json({ status: "error", message: "El precio debe ser un número mayor a 0" });
+    }
+
+    const [tiendas] = await db.query("SELECT id, usuario_id FROM puestos WHERE id = ?", [tiendaId]);
+    if (tiendas.length === 0) {
+      return res.status(404).json({ status: "error", message: "Tienda no encontrada" });
+    }
+
+    const ownerId = usuario_id !== undefined && usuario_id !== null
+      ? Number(usuario_id)
+      : tiendas[0].usuario_id;
+
+    const cleanNombre = nombre.trim();
+    const cleanDesc = (descripcion && String(descripcion).trim()) || "";
+    const cleanImg = (imagen && String(imagen).trim()) || "";
+
+    const [result] = await db.query(
+      "INSERT INTO productos (tienda_id, usuario_id, nombre, descripcion, precio, imagen) VALUES (?, ?, ?, ?, ?, ?)",
+      [tiendaId, Number.isFinite(ownerId) ? ownerId : null, cleanNombre, cleanDesc, parsedPrecio, cleanImg]
+    );
+
+    res.status(201).json({
+      status: "ok",
+      message: "Producto agregado con éxito ✅",
+      producto: {
+        id: result.insertId,
+        tienda_id: Number(tiendaId),
+        usuario_id: Number.isFinite(ownerId) ? ownerId : null,
+        nombre: cleanNombre,
+        descripcion: cleanDesc,
+        precio: parsedPrecio,
+        imagen: cleanImg,
+        disponible: 1,
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ status: "error", message: "Error al agregar producto", error: err.message });
+  }
+});
+
+app.put("/api/productos/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { nombre, descripcion, precio, disponible } = req.body;
+
+    const [rows] = await db.query("SELECT * FROM productos WHERE id = ?", [id]);
+    if (rows.length === 0) {
+      return res.status(404).json({ status: "error", message: "Producto no encontrado" });
+    }
+
+    const actual = rows[0];
+    const cleanNombre = nombre !== undefined && String(nombre).trim() ? String(nombre).trim() : actual.nombre;
+    const cleanDesc = descripcion !== undefined ? String(descripcion).trim() : actual.descripcion;
+    const parsedPrecio = precio !== undefined ? Number(precio) : Number(actual.precio);
+    if (!Number.isFinite(parsedPrecio) || parsedPrecio <= 0) {
+      return res.status(400).json({ status: "error", message: "El precio debe ser mayor a 0" });
+    }
+    const isDisponible = disponible !== undefined ? (disponible ? 1 : 0) : actual.disponible;
+
+    await db.query(
+      "UPDATE productos SET nombre = ?, descripcion = ?, precio = ?, disponible = ? WHERE id = ?",
+      [cleanNombre, cleanDesc, parsedPrecio, isDisponible, id]
+    );
+
+    res.json({
+      status: "ok",
+      message: "Producto actualizado ✅",
+      producto: { ...actual, nombre: cleanNombre, descripcion: cleanDesc, precio: parsedPrecio, disponible: isDisponible },
+    });
+  } catch (err) {
+    res.status(500).json({ status: "error", message: "Error al actualizar producto", error: err.message });
+  }
+});
+
+app.delete("/api/productos/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const [result] = await db.query("DELETE FROM productos WHERE id = ?", [id]);
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ status: "error", message: "Producto no encontrado" });
+    }
+    res.json({ status: "ok", message: "Producto eliminado" });
+  } catch (err) {
+    res.status(500).json({ status: "error", message: "Error al eliminar producto", error: err.message });
+  }
+});
+
+// -------------------------------------------------------------
+// 10. Compras, Ventas y Notificaciones diferenciadas (Comprador / Vendedor)
+// -------------------------------------------------------------
+app.post("/api/compras", async (req, res) => {
+  try {
+    const { comprador_id, producto_id, cantidad = 1, metodo_pago = "cartera" } = req.body;
+
+    if (!comprador_id || !producto_id) {
+      return res.status(400).json({
+        status: "error",
+        message: "comprador_id y producto_id son obligatorios",
+      });
+    }
+
+    const qty = Math.max(1, parseInt(cantidad, 10) || 1);
+
+    const [prodRows] = await db.query(
+      `SELECT p.*, t.nombre AS tienda_nombre, t.usuario_id AS tienda_owner_id
+       FROM productos p
+       INNER JOIN puestos t ON p.tienda_id = t.id
+       WHERE p.id = ?`,
+      [producto_id]
+    );
+
+    if (prodRows.length === 0) {
+      return res.status(404).json({ status: "error", message: "Producto no encontrado" });
+    }
+
+    const prod = prodRows[0];
+    if (!prod.disponible) {
+      return res.status(400).json({ status: "error", message: "Este producto no está disponible por el momento" });
+    }
+
+    const vendedorId = prod.tienda_owner_id || prod.usuario_id || null;
+    if (vendedorId && Number(vendedorId) === Number(comprador_id)) {
+      return res.status(400).json({
+        status: "error",
+        message: "No puedes comprar productos de tu propia tienda",
+      });
+    }
+
+    const [buyerRows] = await db.query(
+      "SELECT id, nombre, COALESCE(saldo, 0.00) AS saldo FROM usuarios WHERE id = ?",
+      [comprador_id]
+    );
+    if (buyerRows.length === 0) {
+      return res.status(404).json({ status: "error", message: "Comprador no encontrado" });
+    }
+
+    const buyer = buyerRows[0];
+    const precioUnit = parseFloat(prod.precio);
+    const total = Number((precioUnit * qty).toFixed(2));
+
+    if (metodo_pago === "cartera") {
+      if (parseFloat(buyer.saldo) < total) {
+        return res.status(400).json({
+          status: "error",
+          message: `Saldo insuficiente en tu cartera ($${parseFloat(buyer.saldo).toFixed(2)} disponibles). Recarga tu cartera para continuar.`,
+        });
+      }
+      await db.query("UPDATE usuarios SET saldo = COALESCE(saldo, 0) - ? WHERE id = ?", [total, comprador_id]);
+      if (vendedorId) {
+        await db.query("UPDATE usuarios SET saldo = COALESCE(saldo, 0) + ? WHERE id = ?", [total, vendedorId]);
+      }
+    }
+
+    const [orderRes] = await db.query(
+      `INSERT INTO ordenes
+       (producto_id, tienda_id, comprador_id, vendedor_id, producto_nombre, tienda_nombre, cantidad, precio_unitario, total, metodo_pago, estado)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completada')`,
+      [prod.id, prod.tienda_id, comprador_id, vendedorId, prod.nombre, prod.tienda_nombre, qty, precioUnit, total, metodo_pago]
+    );
+
+    const ordenId = orderRes.insertId;
+
+    // Notificación para el COMPRADOR
+    const buyerMsg = `Compraste ${qty}x "${prod.nombre}" en ${prod.tienda_nombre} por $${total.toFixed(2)} MXN.`;
+    await db.query(
+      "INSERT INTO notificaciones (usuario_id, orden_id, tipo, titulo, mensaje, monto) VALUES (?, ?, 'compra', ?, ?, ?)",
+      [comprador_id, ordenId, "Compra realizada 🛍️", buyerMsg, total]
+    );
+
+    // Notificación para el VENDEDOR (si la tienda tiene dueño registrado)
+    if (vendedorId) {
+      const sellerMsg = `${buyer.nombre} compró ${qty}x "${prod.nombre}" en tu tienda ${prod.tienda_nombre} por $${total.toFixed(2)} MXN.`;
+      await db.query(
+        "INSERT INTO notificaciones (usuario_id, orden_id, tipo, titulo, mensaje, monto) VALUES (?, ?, 'venta', ?, ?, ?)",
+        [vendedorId, ordenId, "¡Nueva venta recibida! 💰", sellerMsg, total]
+      );
+    }
+
+    const [updatedBuyer] = await db.query("SELECT COALESCE(saldo, 0.00) AS saldo FROM usuarios WHERE id = ?", [comprador_id]);
+
+    res.status(201).json({
+      status: "ok",
+      message: "Compra realizada con éxito ✅",
+      orden: {
+        id: ordenId,
+        producto_nombre: prod.nombre,
+        tienda_nombre: prod.tienda_nombre,
+        cantidad: qty,
+        total,
+        metodo_pago,
+      },
+      nuevo_saldo: updatedBuyer.length > 0 ? parseFloat(updatedBuyer[0].saldo) : parseFloat(buyer.saldo),
+    });
+  } catch (err) {
+    console.error("Error al procesar compra:", err);
+    res.status(500).json({ status: "error", message: "Error al procesar la compra", error: err.message });
+  }
+});
+
+app.get("/api/notificaciones/:usuarioId", async (req, res) => {
+  try {
+    const { usuarioId } = req.params;
+    const { tipo } = req.query;
+
+    let sql = "SELECT * FROM notificaciones WHERE usuario_id = ?";
+    const params = [usuarioId];
+
+    if (tipo === "compra" || tipo === "venta") {
+      sql += " AND tipo = ?";
+      params.push(tipo);
+    }
+
+    sql += " ORDER BY id DESC LIMIT 50";
+    const [rows] = await db.query(sql, params);
+
+    const [countRows] = await db.query(
+      "SELECT COUNT(*) AS unread FROM notificaciones WHERE usuario_id = ? AND leida = FALSE",
+      [usuarioId]
+    );
+
+    res.json({
+      status: "ok",
+      unreadCount: countRows[0]?.unread || 0,
+      notificaciones: rows,
+    });
+  } catch (err) {
+    res.status(500).json({ status: "error", message: "Error al obtener notificaciones", error: err.message });
+  }
+});
+
+app.put("/api/notificaciones/:id/leer", async (req, res) => {
+  try {
+    const { id } = req.params;
+    await db.query("UPDATE notificaciones SET leida = TRUE WHERE id = ?", [id]);
+    res.json({ status: "ok" });
+  } catch (err) {
+    res.status(500).json({ status: "error", message: "Error al marcar notificación", error: err.message });
+  }
+});
+
+app.put("/api/notificaciones/usuario/:usuarioId/leer-todas", async (req, res) => {
+  try {
+    const { usuarioId } = req.params;
+    await db.query("UPDATE notificaciones SET leida = TRUE WHERE usuario_id = ?", [usuarioId]);
+    res.json({ status: "ok", message: "Todas las notificaciones marcadas como leídas" });
+  } catch (err) {
+    res.status(500).json({ status: "error", message: "Error al marcar notificaciones", error: err.message });
+  }
 });
 
 // -------------------------------------------------------------

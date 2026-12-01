@@ -1,0 +1,7 @@
+{
+  "name": "tres-millas-web",
+  "compatibility_date": "2026-11-30",
+  "assets": {
+    "directory": "./flutter_application_1/build/web"
+  }
+}

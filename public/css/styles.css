@@ -1,0 +1,20 @@
+body{
+    background : radial-gradient(circle ,rgb(0, 195, 255),rgb(26, 159, 106));
+    margin: 0;
+}
+h1{
+    font-family: Cambria, Cochin, Georgia, Times, 'Times New Roman', serif;
+    font-size: 25px;
+    display: flex;
+
+}
+.barnav{
+    background: aqua;
+    width: 100%;
+    height: 40px;
+    display: flex;
+    padding: 0 10px;
+    justify-content: center;
+    align-items: center;
+    font-family:'Lucida Sans', 'Lucida Sans Regular', 'Lucida Grande', 'Lucida Sans Unicode', Geneva, Verdana, sans-serif;
+}

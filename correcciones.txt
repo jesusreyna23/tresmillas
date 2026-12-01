@@ -1,0 +1,213 @@
+======================================================================
+DOCUMENTO DE CORRECCIONES Y MEJORAS - PROYECTO "3 MILLAS"
+======================================================================
+
+1. ERRORES CRÍTICOS IDENTIFICADOS Y CORREGIDOS
+
+A. Sistema de Registro:
+----------------------------------------------------------------------
+1. Inconsistencia fatal de datos al registrar usuario (userId: null):
+   - Causa: En el backend 'index.js', la ruta '/registro' respondía únicamente
+     { message: "Usuario registrado ✅" }, sin retornar el ID del nuevo usuario.
+     En Flutter ('registro.dart'), se ejecutaba data["userId"].toString(),
+     lo que provocaba una excepción fatal (NoSuchMethodError).
+   - Solución: El backend ahora retorna { status: "ok", userId: result.insertId,
+     nombre, email }. En Flutter se valida antes de persistir la sesión.
+
+2. Falta de verificación de correos duplicados:
+   - Causa: Se intentaba insertar directamente en la BD sin verificar si el
+     correo ya existía, produciendo un error fatal de SQL si había restricción UNIQUE.
+   - Solución: Se agregó la consulta previa SELECT id FROM usuarios WHERE LOWER(email) = ?
+     y se responde con código HTTP 409 Conflict.
+
+3. Ausencia de bloques try / catch en peticiones de red:
+   - Causa: Si el servidor estaba apagado o la IP era incorrecta, la app de Flutter
+     se congelaba o crasheaba con SocketException / TimeoutException.
+   - Solución: Se envolvieron las peticiones en try / catch con un timeout de 10s y
+     mensajes amigables en pantalla.
+
+4. Ausencia de validaciones en el backend:
+   - Causa: Campos vacíos o nulos provocaban que bcrypt.hash fallara.
+   - Solución: Se añadieron validaciones de campos obligatorios, formato de email
+     con Regex y longitud mínima de contraseña en el servidor.
+
+B. Sistema de Login:
+----------------------------------------------------------------------
+1. Respuestas de error sin códigos HTTP estándar y sin try/catch:
+   - Causa: El servidor no capturaba excepciones y dejaba peticiones colgadas.
+   - Solución: Implementación completa de try/catch con códigos HTTP 400, 401 y 500
+     y respuestas JSON estructuradas.
+
+2. Manejo deficiente de sesión:
+   - Causa: Solo se guardaba el ID en token; no se guardaban el nombre ni el email,
+     por lo que las demás pantallas no podían mostrar datos del usuario.
+   - Solución: Se guardan token, nombre y email en SharedPreferences.
+
+3. Falta de indicadores de carga (loading):
+   - Causa: Los botones no mostraban si la petición estaba procesándose.
+   - Solución: Se integró el estado _isLoading con CircularProgressIndicator.
+
+4. Imposibilidad de visualizar contraseñas:
+   - Causa: obscureText estaba fijo en true sin opción de alternar.
+   - Solución: Botón de alternar visibilidad (icono de ojo).
+
+5. Sesión no restaurada en main.dart:
+   - Causa: initialRoute estaba fijada en "/login" ignorando si ya existía token.
+   - Solución: initialRoute ahora evalúa si el token existe para abrir directamente "/index".
+
+C. Conectividad y Red:
+----------------------------------------------------------------------
+1. Direcciones IP quemadas en código:
+   - Causa: http://192.168.56.1:3000 estaba repetido en varios archivos.
+   - Solución: Se centralizó en 'flutter_application_1/lib/flutter/services/api_config.dart'.
+
+
+2. MEJORAS DE DISEÑO EN TODAS LAS SECCIONES (UI / UX)
+
+1. Tema Global (Material 3):
+   - Paleta unificada: Verde esmeralda (#10B981 / #059669), fondo claro neutro (#F8FAFC)
+     y tipografía elegante color pizarra (#0F172A).
+
+2. Login (login.dart):
+   - Encabezado con icono circular moderno, tarjeta con sombra suave, campos redondeados,
+     toggle de contraseña y botón estilizado.
+
+3. Registro (registro.dart):
+   - Formulario completo con validación de nombre, email, contraseña y confirmación,
+     más toggle de visibilidad.
+
+4. Pantalla Principal (index.dart):
+   - Saludo dinámico con el nombre real del usuario autenticado.
+   - Barra de búsqueda integrada.
+   - Carruseles con tarjetas modernas de comida (badge de calificación dorada,
+     categoría y distancia).
+   - Datos de respaldo automáticos si el backend está desconectado.
+
+5. Barra de Navegación Inferior (bottonbar.dart):
+   - Se removió el fondo rojo con iconos azules; ahora tiene fondo blanco con sombra sutil,
+     iconos suaves y color esmeralda al seleccionar.
+
+6. Perfil (perfil.dart):
+   - Muestra el nombre y correo del usuario conectado desde SharedPreferences.
+   - Opciones agrupadas por categorías.
+   - Botón funcional de Cerrar Sesión con diálogo de confirmación.
+
+7. Puestos y Secciones (puestos.dart, puestol.dart, sectionpage.dart, maps.dart):
+   - Tarjetas estilizadas con badges, barra de búsqueda en tiempo real y fallback
+     ante caídas de servicios externos.
+
+8. Nueva Sección de Cartera y Pagos (cartera.dart):
+   - Monedero digital con visualización de saldo disponible ($ MXN).
+   - Modal interactivo para recargar saldo (montos rápidos $50, $100, $200, $500 o personalizado).
+   - Renderizado visual de tarjetas de débito/crédito con gradientes y modal para agregar nuevas.
+   - Métodos adicionales: Pago en efectivo y transferencia SPEI / CoDi.
+   - Historial de movimientos recientes con montos diferenciados.
+   - Conectado a la ruta '/cartera', al Perfil ('perfil.dart') y al Inicio ('index.dart').
+
+======================================================================
+
+
+======================================================================
+3. CORRECCIONES EN LA CONEXIÓN Y NUEVA API DE PUESTOS
+======================================================================
+
+A. Correcciones en la Conexión de Base de Datos y Red:
+----------------------------------------------------------------------
+1. Resiliencia y Pool en db/conection.js:
+   - Se configuró pool con waitForConnections: true, connectionLimit: 10 y enableKeepAlive.
+   - Soporte para variables de entorno (DB_HOST, DB_USER, DB_PASSWORD, DB_NAME, DB_PORT).
+   - Se creó db/connection.js como puente para soportar ambas grafías.
+
+2. Verificación proactiva con testConnection():
+   - index.js ahora verifica la conexión a MySQL durante el arranque y crea la tabla 'puestos'
+     automáticamente si no existe.
+
+3. Diagnóstico y Health Check:
+   - Se crearon las rutas GET /health y GET / para checar el estado del servidor y base de datos.
+   - Al iniciar, el servidor muestra en consola la IP local (localhost) y la IP de red Wi-Fi (192.168.68.111).
+
+4. IP de Red en Flutter:
+   - Se actualizó 'flutter/services/api_config.dart' con la IP activa de la máquina (192.168.68.111).
+
+B. API para Puestos (CRUD y MySQL):
+----------------------------------------------------------------------
+1. Tabla 'puestos' en MySQL creada con soporte completo de campos (nombre, categoria, direccion,
+   telefono, imagen, rating, distancia, lat, lng, horario, url, seccion).
+2. Endpoints creados:
+   - POST /puestos: Agregar nuevo puesto con validaciones de campos obligatorios.
+   - GET /puestos: Listar todos los puestos con filtros opcionales (?q= y ?categoria=).
+   - GET /puestos/:id: Consultar puesto individual.
+   - PUT /puestos/:id: Modificar puesto existente.
+   - DELETE /puestos/:id: Eliminar puesto.
+   - POST /lugares: Para inserción directa en la tabla 'lugares'.
+
+C. Correcciones y Pantalla en Flutter (puestos.dart y puestol.dart):
+----------------------------------------------------------------------
+1. Consumo de ApiConfig.puestosUrl con fallback automático de seguridad.
+2. Botón "+ Agregar Puesto" con formulario modal BottomSheet, validaciones, chips rápidos y recarga reactiva.
+3. Se corrigieron errores de sintaxis en puestos.dart (ElevatedButton.styleFrom, RoundedRectangleBorder)
+   y warnings de linter (use_build_context_synchronously y withValues).
+
+
+5. INTEGRACIÓN DE PAGOS CON TARJETA DE MERCADO PAGO Y GUÍA DE REGISTRO
+======================================================================
+
+A. Lo que se implementó en el Backend (Node.js & MySQL):
+----------------------------------------------------------------------
+1. SDK Oficial: Instalado y configurado el SDK oficial 'mercadopago' v3 con
+   MercadoPagoConfig, Payment y Preference.
+2. Nueva tabla MySQL 'pagos_mercadopago': Guarda id, usuario_id, mp_payment_id,
+   monto, moneda (MXN), metodo_pago, tipo_tarjeta, ultimos_cuatro, titular,
+   estado (approved/rejected), detalle_estado, descripcion y timestamp.
+3. Columna 'saldo' en tabla 'usuarios': Permite persistir el balance del monedero.
+4. Endpoints creados:
+   - POST /api/pagos/procesar-tarjeta: Tokenización y cobro directo con tarjeta,
+     traducción de errores bancarios a español, actualización de saldo en BD.
+   - POST /api/pagos/crear-preferencia: Genera preferencia para Checkout Pro oficial.
+   - GET /api/pagos/config: Estado de credenciales, modo (sandbox/producción).
+   - GET /api/pagos/historial/:userId: Historial de transacciones del usuario.
+   - GET /api/usuarios/:id/saldo: Consulta de saldo en tiempo real.
+   - POST /api/pagos/webhook: Notificaciones IPN de Mercado Pago.
+
+B. Lo que se implementó en Frontend (Flutter):
+----------------------------------------------------------------------
+1. Centralización en 'api_config.dart' con las nuevas URLs de Mercado Pago.
+2. Pantalla 'cartera.dart':
+   - Sincronización automática de saldo e historial desde MySQL al abrir la vista.
+   - Modal de recarga con selección de tarjeta y cobro directo vía Mercado Pago.
+   - Diálogo bancario moderno de confirmación con folio de pago y estado.
+   - Opción de pago vía Checkout Pro con 'url_launcher'.
+   - Formulario de tarjetas con detección automática de marca (Visa, Mastercard, Amex).
+
+C. Guía Paso a Paso: ¿Qué debes agregar al registrarte en Mercado Pago?
+----------------------------------------------------------------------
+1. Crear cuenta: Entrar a https://www.mercadopago.com.mx y registrarse.
+2. Mercado Pago Developers: Ingresar a https://www.mercadopago.com/developers/panel
+3. Crear Aplicación:
+   - Clic en "Crear aplicación".
+   - Nombre: "3 Millas Pagos".
+   - Solución: "Pagos en línea".
+   - Producto: "Checkout Transparente / API" y "Checkout Pro".
+   - Plataforma e-commerce: "No" (desarrollo propio).
+4. Obtener Credenciales:
+   - Pruebas (Sandbox): Public Key (TEST-...) y Access Token (TEST-...).
+   - Producción: Public Key (APP_USR-...) y Access Token (APP_USR-...).
+5. Dónde agregarlas en tu proyecto:
+   - En un archivo '.env' en la raíz:
+     MERCADOPAGO_ACCESS_TOKEN=TEST-tu-access-token-aqui
+     MERCADOPAGO_PUBLIC_KEY=TEST-tu-public-key-aqui
+   - O en 'index.js' (líneas 18 y 19).
+6. Tarjetas de Prueba oficiales de Mercado Pago:
+   - Aprobada (Visa): 4242 4242 4242 4242, Titular: APRO, Vence: 12/28, CVV: 123
+   - Aprobada (Mastercard): 5500 0055 5555 8812, Titular: APRO, Vence: 11/27, CVV: 456
+   - Fondos Insuficientes: 4000 0000 0000 0002, Titular: FUND, CVV: 123
+7. Datos solicitados por Mercado Pago para activar Producción (cobros reales):
+   - RFC (con homoclave).
+   - CURP.
+   - Régimen fiscal (RESICO, Sueldos y Salarios, o Persona Física con Actividad Empresarial).
+   - Comprobante de domicilio (no mayor a 3 meses).
+   - Identificación oficial (INE o Pasaporte vigente).
+   - Cuenta Bancaria CLABE (18 dígitos) donde te depositarán los ingresos.
+8. Configuración de Webhooks (IPN):
+   - En Developers -> Webhooks, colocar URL: https://tu-servidor.com/api/pagos/webhook
+   - Eventos: Seleccionar 'Pagos (payments)'.
