@@ -23,11 +23,11 @@
 ---
 
 ## 3. Frontend Flutter Web en Cloudflare Pages
-Compila el frontend pasando la URL real de tu backend en Render mediante `--dart-define=API_URL=...`:
+El archivo `api_config.dart` ya apunta por defecto a `https://tresmillas.onrender.com`. Compila el frontend con:
 
 ```bash
 cd flutter_application_1
-flutter build web --release --dart-define=API_URL=https://tres-millas-api.onrender.com
+flutter build web --release
 ```
 
 Luego sube la carpeta `flutter_application_1/build/web` a **Cloudflare Pages**:
