@@ -8,9 +8,55 @@ try {
 const express = require("express");
 const cors = require("cors");
 const bcrypt = require("bcryptjs");
+const crypto = require("crypto");
 const os = require("os");
 const db = require("./db/conection");
 const { MercadoPagoConfig, Payment, Preference } = require("mercadopago");
+
+// -------------------------------------------------------------
+// Configuración de Firebase Admin SDK (opcional hasta configurar credenciales)
+// -------------------------------------------------------------
+let firebaseAdmin = null;
+let firebaseAdminReady = false;
+try {
+  firebaseAdmin = require("firebase-admin");
+  if (!firebaseAdmin.apps.length) {
+    if (process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
+      const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON);
+      firebaseAdmin.initializeApp({
+        credential: firebaseAdmin.credential.cert(serviceAccount),
+      });
+      firebaseAdminReady = true;
+    } else if (
+      process.env.FIREBASE_PROJECT_ID &&
+      process.env.FIREBASE_CLIENT_EMAIL &&
+      process.env.FIREBASE_PRIVATE_KEY
+    ) {
+      firebaseAdmin.initializeApp({
+        credential: firebaseAdmin.credential.cert({
+          projectId: process.env.FIREBASE_PROJECT_ID,
+          clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
+          privateKey: process.env.FIREBASE_PRIVATE_KEY.replace(/\\n/g, "\n"),
+        }),
+      });
+      firebaseAdminReady = true;
+    } else if (process.env.GOOGLE_APPLICATION_CREDENTIALS) {
+      firebaseAdmin.initializeApp({
+        credential: firebaseAdmin.credential.applicationDefault(),
+      });
+      firebaseAdminReady = true;
+    }
+  } else {
+    firebaseAdminReady = true;
+  }
+  if (firebaseAdminReady) {
+    console.log("Firebase Admin SDK inicializado correctamente ✅");
+  } else {
+    console.warn("Aviso: Firebase Admin SDK sin credenciales. Configura FIREBASE_SERVICE_ACCOUNT_JSON o FIREBASE_PROJECT_ID/FIREBASE_CLIENT_EMAIL/FIREBASE_PRIVATE_KEY.");
+  }
+} catch (err) {
+  console.warn("Aviso: firebase-admin no disponible aún:", err.message);
+}
 
 const app = express();
 app.set("trust proxy", 1);
@@ -72,7 +118,170 @@ function traducirErrorMercadoPago(statusDetail) {
 }
 
 // Expresión regular para validar formato de email
-const emailRegex = /^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$/;
+const emailRegex = /^[\w.-]+@([\w-]+\.)+[\w-]{2,}$/;
+
+// -------------------------------------------------------------
+// Seguridad de Sesión con Tokens Firmados (JWT HS256)
+// -------------------------------------------------------------
+const AUTH_TOKEN_SECRET =
+  process.env.JWT_SECRET ||
+  process.env.SESSION_SECRET ||
+  "3millas_jwt_secret_2026_cambiar_en_produccion";
+const AUTH_TOKEN_TTL_SECONDS =
+  Number(process.env.JWT_EXPIRES_SECONDS) || 7 * 24 * 60 * 60; // 7 días
+
+function base64UrlEncode(input) {
+  const buf = Buffer.isBuffer(input) ? input : Buffer.from(String(input), "utf8");
+  return buf
+    .toString("base64")
+    .replace(/=/g, "")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_");
+}
+
+function base64UrlDecode(str) {
+  let b64 = String(str).replace(/-/g, "+").replace(/_/g, "/");
+  while (b64.length % 4 !== 0) b64 += "=";
+  return Buffer.from(b64, "base64").toString("utf8");
+}
+
+function signAuthToken({ userId, email, nombre }) {
+  const now = Math.floor(Date.now() / 1000);
+  const header = base64UrlEncode(JSON.stringify({ alg: "HS256", typ: "JWT" }));
+  const payload = base64UrlEncode(
+    JSON.stringify({
+      userId: Number(userId),
+      email,
+      nombre,
+      iat: now,
+      exp: now + AUTH_TOKEN_TTL_SECONDS,
+    })
+  );
+  const data = `${header}.${payload}`;
+  const signature = base64UrlEncode(
+    crypto.createHmac("sha256", AUTH_TOKEN_SECRET).update(data).digest()
+  );
+  return `${data}.${signature}`;
+}
+
+function verifyAuthToken(token) {
+  if (!token || typeof token !== "string") return null;
+  const parts = token.trim().split(".");
+  if (parts.length !== 3) return null;
+
+  const [headerB64, payloadB64, sigB64] = parts;
+  const data = `${headerB64}.${payloadB64}`;
+  const expectedSig = base64UrlEncode(
+    crypto.createHmac("sha256", AUTH_TOKEN_SECRET).update(data).digest()
+  );
+
+  const sigBuf = Buffer.from(sigB64);
+  const expectedBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+    return null;
+  }
+
+  try {
+    const payload = JSON.parse(base64UrlDecode(payloadB64));
+    const now = Math.floor(Date.now() / 1000);
+    if (!payload.userId || !payload.exp || payload.exp <= now) {
+      return null;
+    }
+    return payload;
+  } catch (_) {
+    return null;
+  }
+}
+
+function extractBearerToken(req) {
+  const authHeader = req.headers.authorization || "";
+  if (authHeader.startsWith("Bearer ")) {
+    return authHeader.slice(7).trim();
+  }
+  if (req.headers["x-auth-token"]) {
+    return String(req.headers["x-auth-token"]).trim();
+  }
+  return null;
+}
+
+async function findOrCreateFirebaseUser({ uid, email, nombre }) {
+  const cleanEmail = String(email || "").trim().toLowerCase();
+  const fallbackNombre = cleanEmail ? cleanEmail.split("@")[0] : "Usuario";
+  const cleanNombre = String(nombre || "").trim() || fallbackNombre;
+
+  const [byUid] = await db.query(
+    "SELECT id, firebase_uid, email, nombre FROM usuarios WHERE firebase_uid = ? LIMIT 1",
+    [uid]
+  );
+  if (byUid.length > 0) {
+    const existing = byUid[0];
+    if (nombre && String(nombre).trim() && (!existing.nombre || existing.nombre === fallbackNombre)) {
+      await db.query("UPDATE usuarios SET nombre = ? WHERE id = ?", [cleanNombre, existing.id]);
+      existing.nombre = cleanNombre;
+    }
+    return existing;
+  }
+
+  if (cleanEmail) {
+    const [byEmail] = await db.query(
+      "SELECT id, firebase_uid, email, nombre FROM usuarios WHERE LOWER(email) = ? LIMIT 1",
+      [cleanEmail]
+    );
+    if (byEmail.length > 0) {
+      const existing = byEmail[0];
+      await db.query("UPDATE usuarios SET firebase_uid = ? WHERE id = ?", [uid, existing.id]);
+      existing.firebase_uid = uid;
+      return existing;
+    }
+  }
+
+  const [result] = await db.query(
+    "INSERT INTO usuarios (firebase_uid, email, password, nombre) VALUES (?, ?, '', ?)",
+    [uid, cleanEmail || `${uid}@firebase.local`, cleanNombre]
+  );
+
+  return {
+    id: result.insertId,
+    firebase_uid: uid,
+    email: cleanEmail || `${uid}@firebase.local`,
+    nombre: cleanNombre,
+  };
+}
+
+async function requireAuth(req, res, next) {
+  const token = extractBearerToken(req);
+  const decoded = verifyAuthToken(token);
+  if (decoded) {
+    req.authUser = decoded;
+    return next();
+  }
+
+  if (token && firebaseAdminReady && firebaseAdmin) {
+    try {
+      const fbDecoded = await firebaseAdmin.auth().verifyIdToken(token);
+      const user = await findOrCreateFirebaseUser({
+        uid: fbDecoded.uid,
+        email: fbDecoded.email,
+        nombre: fbDecoded.name,
+      });
+      req.authUser = {
+        userId: user.id,
+        email: user.email,
+        nombre: user.nombre,
+        firebaseUid: fbDecoded.uid,
+      };
+      return next();
+    } catch (_) {
+      // Token inválido o expirado
+    }
+  }
+
+  return res.status(401).json({
+    status: "error",
+    valid: false,
+    message: "Token de sesión inválido o expirado. Inicia sesión nuevamente.",
+  });
+}
 
 // -------------------------------------------------------------
 // Helper: Obtener las IPs locales de la máquina
@@ -170,9 +379,16 @@ app.post("/registro", async (req, res) => {
       [cleanEmail, hash, cleanNombre]
     );
 
+    const token = signAuthToken({
+      userId: result.insertId,
+      email: cleanEmail,
+      nombre: cleanNombre,
+    });
+
     res.status(201).json({
       status: "ok",
       message: "Usuario registrado con éxito ✅",
+      token,
       userId: result.insertId,
       nombre: cleanNombre,
       email: cleanEmail,
@@ -214,6 +430,13 @@ app.post("/login", async (req, res) => {
     }
 
     const user = rows[0];
+    if (!user.password) {
+      return res.status(401).json({
+        status: "error",
+        message: "Esta cuenta está vinculada a Firebase. Inicia sesión con Firebase.",
+      });
+    }
+
     const passwordMatch = await bcrypt.compare(password, user.password);
 
     if (!passwordMatch) {
@@ -223,9 +446,16 @@ app.post("/login", async (req, res) => {
       });
     }
 
+    const token = signAuthToken({
+      userId: user.id,
+      email: user.email,
+      nombre: user.nombre,
+    });
+
     res.json({
       status: "ok",
       message: "Login exitoso ✅",
+      token,
       userId: user.id,
       nombre: user.nombre,
       email: user.email,
@@ -237,6 +467,114 @@ app.post("/login", async (req, res) => {
       message: "Error interno del servidor al iniciar sesión",
     });
   }
+});
+
+// -------------------------------------------------------------
+// Autenticación con Firebase (sincronización de ID Token con MySQL)
+// -------------------------------------------------------------
+app.post(["/api/auth/firebase", "/auth/firebase"], async (req, res) => {
+  try {
+    if (!firebaseAdminReady || !firebaseAdmin) {
+      return res.status(503).json({
+        status: "error",
+        message: "Firebase Admin no está configurado en el servidor.",
+      });
+    }
+
+    const bodyToken = req.body?.idToken ? String(req.body.idToken).trim() : null;
+    const idToken = bodyToken || extractBearerToken(req);
+
+    if (!idToken) {
+      return res.status(400).json({
+        status: "error",
+        message: "El token de Firebase (idToken) es obligatorio.",
+      });
+    }
+
+    let decoded;
+    try {
+      decoded = await firebaseAdmin.auth().verifyIdToken(idToken);
+    } catch (verifyErr) {
+      return res.status(401).json({
+        status: "error",
+        message: "Token de Firebase inválido o expirado.",
+      });
+    }
+
+    const user = await findOrCreateFirebaseUser({
+      uid: decoded.uid,
+      email: decoded.email || req.body?.email,
+      nombre: req.body?.nombre || decoded.name,
+    });
+
+    const token = signAuthToken({
+      userId: user.id,
+      email: user.email,
+      nombre: user.nombre,
+    });
+
+    res.json({
+      status: "ok",
+      message: "Sesión iniciada con Firebase ✅",
+      token,
+      userId: user.id,
+      firebaseUid: decoded.uid,
+      nombre: user.nombre,
+      email: user.email,
+    });
+  } catch (err) {
+    console.error("Error en /api/auth/firebase:", err);
+    res.status(500).json({
+      status: "error",
+      message: "Error interno al autenticar con Firebase",
+    });
+  }
+});
+
+// -------------------------------------------------------------
+// Verificación de token de sesión
+// -------------------------------------------------------------
+app.get(["/api/auth/verify", "/auth/verify"], requireAuth, async (req, res) => {
+  try {
+    const [rows] = await db.query(
+      "SELECT id, nombre, email FROM usuarios WHERE id = ?",
+      [req.authUser.userId]
+    );
+
+    if (rows.length === 0) {
+      return res.status(401).json({
+        status: "error",
+        valid: false,
+        message: "El usuario asociado al token ya no existe o no está registrado.",
+      });
+    }
+
+    const user = rows[0];
+    res.json({
+      status: "ok",
+      valid: true,
+      userId: user.id,
+      nombre: user.nombre,
+      email: user.email,
+    });
+  } catch (err) {
+    console.error("Error en /api/auth/verify:", err);
+    res.status(500).json({
+      status: "error",
+      valid: false,
+      message: "Error al verificar la sesión",
+    });
+  }
+});
+
+// -------------------------------------------------------------
+// Cierre de sesión
+// -------------------------------------------------------------
+app.post(["/api/auth/logout", "/auth/logout"], (_req, res) => {
+  res.json({
+    status: "ok",
+    message: "Sesión cerrada correctamente",
+  });
 });
 
 // -------------------------------------------------------------
@@ -377,7 +715,8 @@ app.post(["/puestos", "/api/puestos"], async (req, res) => {
 // -------------------------------------------------------------
 app.get(["/puestos", "/api/puestos"], async (req, res) => {
   try {
-    const { q, categoria } = req.query;
+    const { q, categoria, variedad, limit } = req.query;
+    const filterCategoria = categoria || variedad;
     let sql = "SELECT * FROM puestos";
     const params = [];
     const conditions = [];
@@ -388,9 +727,9 @@ app.get(["/puestos", "/api/puestos"], async (req, res) => {
       params.push(term, term, term);
     }
 
-    if (categoria) {
+    if (filterCategoria) {
       conditions.push("LOWER(categoria) = ?");
-      params.push(categoria.toLowerCase().trim());
+      params.push(filterCategoria.toLowerCase().trim());
     }
 
     if (conditions.length > 0) {
@@ -399,6 +738,12 @@ app.get(["/puestos", "/api/puestos"], async (req, res) => {
 
     sql += " ORDER BY id DESC";
 
+    const parsedLimit = Number(limit);
+    if (Number.isInteger(parsedLimit) && parsedLimit > 0) {
+      sql += " LIMIT ?";
+      params.push(parsedLimit);
+    }
+
     const [rows] = await db.query(sql, params);
     res.json(rows);
   } catch (err) {
@@ -406,6 +751,95 @@ app.get(["/puestos", "/api/puestos"], async (req, res) => {
     res.status(500).json({
       status: "error",
       message: "Error al obtener puestos",
+    });
+  }
+});
+
+// -------------------------------------------------------------
+// API DE PUESTOS: LISTAR VARIEDADES / CATEGORÍAS (GET /puestos/variedades)
+// -------------------------------------------------------------
+app.get(["/puestos/variedades", "/api/puestos/variedades"], async (req, res) => {
+  try {
+    const [rows] = await db.query(`
+      SELECT categoria, COUNT(*) AS total
+      FROM puestos
+      WHERE categoria IS NOT NULL AND TRIM(categoria) <> ''
+      GROUP BY categoria
+      ORDER BY total DESC, categoria ASC
+    `);
+
+    res.json({
+      status: "ok",
+      totalVariedades: rows.length,
+      variedades: rows.map((r) => ({
+        categoria: r.categoria,
+        total: Number(r.total),
+      })),
+    });
+  } catch (err) {
+    console.error("Error en GET /puestos/variedades:", err);
+    res.status(500).json({
+      status: "error",
+      message: "Error al obtener las variedades de puestos",
+    });
+  }
+});
+
+// -------------------------------------------------------------
+// API DE PUESTOS: AGRUPADOS POR VARIEDAD (GET /puestos/por-variedad)
+// -------------------------------------------------------------
+app.get(["/puestos/por-variedad", "/api/puestos/por-variedad"], async (req, res) => {
+  try {
+    const { q, categoria, variedad } = req.query;
+    const filterCategoria = categoria || variedad;
+    let sql = "SELECT * FROM puestos";
+    const params = [];
+    const conditions = [];
+
+    if (q) {
+      conditions.push("(LOWER(nombre) LIKE ? OR LOWER(categoria) LIKE ? OR LOWER(direccion) LIKE ?)");
+      const term = `%${q.toLowerCase().trim()}%`;
+      params.push(term, term, term);
+    }
+
+    if (filterCategoria) {
+      conditions.push("LOWER(categoria) = ?");
+      params.push(filterCategoria.toLowerCase().trim());
+    }
+
+    if (conditions.length > 0) {
+      sql += " WHERE " + conditions.join(" AND ");
+    }
+
+    sql += " ORDER BY categoria ASC, rating DESC, id DESC";
+
+    const [rows] = await db.query(sql, params);
+    const gruposMap = new Map();
+    for (const row of rows) {
+      const cat = (row.categoria || "General").trim();
+      if (!gruposMap.has(cat)) {
+        gruposMap.set(cat, []);
+      }
+      gruposMap.get(cat).push(row);
+    }
+
+    const variedades = Array.from(gruposMap.entries()).map(([cat, puestos]) => ({
+      categoria: cat,
+      total: puestos.length,
+      puestos,
+    }));
+
+    res.json({
+      status: "ok",
+      totalVariedades: variedades.length,
+      totalPuestos: rows.length,
+      variedades,
+    });
+  } catch (err) {
+    console.error("Error en GET /puestos/por-variedad:", err);
+    res.status(500).json({
+      status: "error",
+      message: "Error al obtener puestos agrupados por variedad",
     });
   }
 });
