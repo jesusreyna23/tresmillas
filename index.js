@@ -28,9 +28,19 @@ function normalizePrivateKey(rawKey) {
     key = key.slice(1, -1).trim();
   }
   key = key.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-  // Handle single- or double-escaped \n sequences from env dashboards
-  while (key.includes("\\n")) {
-    key = key.replace(/\\n/g, "\n");
+  key = key.replace(/\\+n/g, "\n");
+
+  // Reconstruct valid 64-char PEM lines if spaces/newlines were mangled (e.g. Render env UI)
+  const beginMarker = "-----BEGIN PRIVATE KEY-----";
+  const endMarker = "-----END PRIVATE KEY-----";
+  if (key.includes(beginMarker) && key.includes(endMarker)) {
+    const startIdx = key.indexOf(beginMarker) + beginMarker.length;
+    const endIdx = key.indexOf(endMarker);
+    const body = key.slice(startIdx, endIdx).replace(/\s+/g, "");
+    if (body.length > 0) {
+      const lines = body.match(/.{1,64}/g) || [body];
+      return `${beginMarker}\n${lines.join("\n")}\n${endMarker}\n`;
+    }
   }
   return key;
 }
