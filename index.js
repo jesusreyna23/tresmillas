@@ -116,15 +116,37 @@ const mpClient = new MercadoPagoConfig({
 const mpPayment = new Payment(mpClient);
 const mpPreference = new Preference(mpClient);
 
-// Helper: Detectar franquicia de tarjeta por sus dígitos
+// Helper: Detectar franquicia de tarjeta por sus dígitos (incluye BINs de prueba MP como 5031)
 function detectarMetodoPago(numeroTarjeta) {
   const clean = String(numeroTarjeta || "").replace(/\s+/g, "");
   if (/^4/.test(clean)) return "visa";
-  if (/^(5[1-5]|2[2-7])/.test(clean)) return "master";
+  if (/^(5[0-5]|2[2-7])/.test(clean)) return "master";
   if (/^3[47]/.test(clean)) return "amex";
   if (/^6(011|5)/.test(clean)) return "discover";
   if (/^3(?:0[0-5]|[68])/.test(clean)) return "diners";
   return "credit_card";
+}
+
+// Helper: Consultar payment_method_id exacto en Mercado Pago por BIN (primeros 6-8 dígitos)
+async function resolverMetodoPagoMP(cleanNum, fallback) {
+  if (!cleanNum || cleanNum.length < 6 || MP_ACCESS_TOKEN.includes("placeholder")) {
+    return fallback;
+  }
+  try {
+    const bin = cleanNum.slice(0, 6);
+    const usePublicKey = MP_PUBLIC_KEY && !MP_PUBLIC_KEY.includes("placeholder");
+    const url = usePublicKey
+      ? `https://api.mercadopago.com/v1/payment_methods/search?bin=${encodeURIComponent(bin)}&public_key=${encodeURIComponent(MP_PUBLIC_KEY)}`
+      : `https://api.mercadopago.com/v1/payment_methods/search?bin=${encodeURIComponent(bin)}`;
+    const headers = usePublicKey ? {} : { Authorization: `Bearer ${MP_ACCESS_TOKEN}` };
+    const r = await fetch(url, { headers });
+    if (r.ok) {
+      const data = await r.json();
+      const first = Array.isArray(data.results) ? data.results[0] : null;
+      if (first && first.id) return first.id;
+    }
+  } catch (_) {}
+  return fallback;
 }
 
 // Helper: Mensajes amigables en español para motivos de rechazo de Mercado Pago
@@ -1083,7 +1105,8 @@ app.post("/api/pagos/procesar-tarjeta", async (req, res) => {
       token,
       tarjeta,
       payer,
-      installments = 1
+      installments = 1,
+      acreditarSaldo = true
     } = req.body;
 
     const parsedMonto = parseFloat(monto);
@@ -1111,17 +1134,24 @@ app.post("/api/pagos/procesar-tarjeta", async (req, res) => {
 
       // Si no viene token previo pero sí los datos de la tarjeta, tokenizar con Mercado Pago API
       if (!cardToken && !MP_ACCESS_TOKEN.includes("placeholder")) {
+        paymentMethodId = await resolverMetodoPagoMP(cleanNum, paymentMethodId);
         try {
           const expMonth = parseInt(tarjeta.mes, 10);
           let expYear = parseInt(tarjeta.ano, 10);
           if (expYear < 100) expYear += 2000;
 
-          const tokenRes = await fetch("https://api.mercadopago.com/v1/card_tokens", {
+          const usePublicKey = MP_PUBLIC_KEY && !MP_PUBLIC_KEY.includes("placeholder");
+          const tokenUrl = usePublicKey
+            ? `https://api.mercadopago.com/v1/card_tokens?public_key=${encodeURIComponent(MP_PUBLIC_KEY)}`
+            : "https://api.mercadopago.com/v1/card_tokens";
+          const tokenHeaders = { "Content-Type": "application/json" };
+          if (!usePublicKey) {
+            tokenHeaders.Authorization = `Bearer ${MP_ACCESS_TOKEN}`;
+          }
+
+          const tokenRes = await fetch(tokenUrl, {
             method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: `Bearer ${MP_ACCESS_TOKEN}`,
-            },
+            headers: tokenHeaders,
             body: JSON.stringify({
               card_number: cleanNum,
               expiration_month: expMonth,
@@ -1135,10 +1165,20 @@ app.post("/api/pagos/procesar-tarjeta", async (req, res) => {
           if (tokenRes.ok && tokenData.id) {
             cardToken = tokenData.id;
           } else {
-            console.warn("Mercado Pago card token warning:", tokenData);
+            console.warn("Mercado Pago card token error:", tokenData);
+            return res.status(400).json({
+              status: "error",
+              message: tokenData.message || "No se pudo validar la tarjeta en Mercado Pago. Verifica número, vencimiento y CVV.",
+              cause: tokenData.cause || null,
+            });
           }
         } catch (tokErr) {
           console.warn("No se pudo contactar endpoint de tokenización MP:", tokErr.message);
+          return res.status(502).json({
+            status: "error",
+            message: "No se pudo conectar con Mercado Pago para tokenizar la tarjeta.",
+            error: tokErr.message,
+          });
         }
       }
     }
@@ -1239,9 +1279,9 @@ app.post("/api/pagos/procesar-tarjeta", async (req, res) => {
       console.warn("Aviso al guardar en pagos_mercadopago:", dbErr.message);
     }
 
-    // 2. Si el pago está aprobado y tiene usuarioId, actualizar el saldo en 'usuarios'
+    // 2. Si el pago está aprobado, tiene usuarioId y acreditarSaldo !== false, actualizar el saldo en 'usuarios'
     let nuevoSaldo = null;
-    if (usuarioId && paymentStatus === "approved") {
+    if (usuarioId && paymentStatus === "approved" && acreditarSaldo !== false) {
       try {
         await db.query(
           "UPDATE usuarios SET saldo = COALESCE(saldo, 0) + ? WHERE id = ?",
@@ -1259,9 +1299,13 @@ app.post("/api/pagos/procesar-tarjeta", async (req, res) => {
       }
     }
 
+    const isApproved = paymentStatus === "approved";
     res.status(200).json({
-      status: "approved",
-      message: "¡Pago con tarjeta procesado con éxito! ✅",
+      status: paymentStatus,
+      detail: statusDetail,
+      message: isApproved
+        ? "¡Pago con tarjeta procesado con éxito! ✅"
+        : "Pago recibido y pendiente de acreditación en Mercado Pago.",
       paymentId,
       monto: parsedMonto,
       moneda: "MXN",
@@ -1366,6 +1410,158 @@ app.get("/api/pagos/historial/:userId", async (req, res) => {
       status: "error",
       message: "Error al consultar historial de pagos",
     });
+  }
+});
+
+// -------------------------------------------------------------
+// 5. Gestión de Tarjetas Guardadas en Base de Datos (CRUD)
+// -------------------------------------------------------------
+function detectarTipoTarjetaDisplay(numeroLimpio) {
+  if (numeroLimpio.startsWith("5") || numeroLimpio.startsWith("2")) return "Mastercard";
+  if (numeroLimpio.startsWith("3")) return "American Express";
+  return "Visa";
+}
+
+app.get("/api/tarjetas/usuario/:userId", async (req, res) => {
+  try {
+    const { userId } = req.params;
+    const [rows] = await db.query(
+      `SELECT id, usuario_id, tipo, numero_enmascarado, numero_limpio, titular, mes, ano, cvv, predeterminada, fecha_creacion
+       FROM tarjetas_usuario
+       WHERE usuario_id = ?
+       ORDER BY predeterminada DESC, id DESC`,
+      [userId]
+    );
+    res.json(rows);
+  } catch (err) {
+    console.error("Error al listar tarjetas:", err);
+    res.status(500).json({ status: "error", message: "Error al consultar tarjetas guardadas" });
+  }
+});
+
+app.post("/api/tarjetas", async (req, res) => {
+  try {
+    const { usuario_id, numero, titular, mes, ano, cvv = "123", tipo, predeterminada } = req.body;
+    const cleanNum = String(numero || "").replace(/\D/g, "");
+    if (!usuario_id || cleanNum.length < 15 || !titular || !mes || !ano) {
+      return res.status(400).json({
+        status: "error",
+        message: "usuario_id, número válido, titular, mes y año son obligatorios",
+      });
+    }
+
+    const ultimos4 = cleanNum.slice(-4);
+    const numeroEnmascarado = `**** **** **** ${ultimos4}`;
+    const tipoFinal = (tipo && String(tipo).trim()) || detectarTipoTarjetaDisplay(cleanNum);
+    const titularFinal = String(titular).trim().toUpperCase();
+    const mesFinal = String(mes).trim().padStart(2, "0");
+    const anoFinal = String(ano).trim().slice(-2);
+    const cvvFinal = String(cvv || "123").trim();
+
+    const [existing] = await db.query(
+      "SELECT COUNT(*) AS total FROM tarjetas_usuario WHERE usuario_id = ?",
+      [usuario_id]
+    );
+    const esPrincipal = Boolean(predeterminada) || Number(existing[0].total) === 0;
+
+    if (esPrincipal) {
+      await db.query("UPDATE tarjetas_usuario SET predeterminada = FALSE WHERE usuario_id = ?", [usuario_id]);
+    }
+
+    const [result] = await db.query(
+      `INSERT INTO tarjetas_usuario
+       (usuario_id, tipo, numero_enmascarado, numero_limpio, titular, mes, ano, cvv, predeterminada)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [usuario_id, tipoFinal, numeroEnmascarado, cleanNum, titularFinal, mesFinal, anoFinal, cvvFinal, esPrincipal]
+    );
+
+    const [rows] = await db.query("SELECT * FROM tarjetas_usuario WHERE id = ?", [result.insertId]);
+    res.status(201).json({ status: "ok", message: "Tarjeta guardada en la base de datos", tarjeta: rows[0] });
+  } catch (err) {
+    console.error("Error al guardar tarjeta:", err);
+    res.status(500).json({ status: "error", message: "Error al guardar la tarjeta" });
+  }
+});
+
+app.put("/api/tarjetas/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { usuario_id, numero, titular, mes, ano, cvv, tipo, predeterminada } = req.body;
+
+    const [rows] = await db.query("SELECT * FROM tarjetas_usuario WHERE id = ?", [id]);
+    if (rows.length === 0) {
+      return res.status(404).json({ status: "error", message: "Tarjeta no encontrada" });
+    }
+    const actual = rows[0];
+    if (usuario_id && Number(actual.usuario_id) !== Number(usuario_id)) {
+      return res.status(403).json({ status: "error", message: "No tienes permiso para modificar esta tarjeta" });
+    }
+
+    let cleanNum = actual.numero_limpio;
+    let numeroEnmascarado = actual.numero_enmascarado;
+    let tipoFinal = actual.tipo;
+
+    if (numero) {
+      const parsedNum = String(numero).replace(/\D/g, "");
+      if (parsedNum.length < 15) {
+        return res.status(400).json({ status: "error", message: "Número de tarjeta inválido" });
+      }
+      cleanNum = parsedNum;
+      numeroEnmascarado = `**** **** **** ${cleanNum.slice(-4)}`;
+      tipoFinal = (tipo && String(tipo).trim()) || detectarTipoTarjetaDisplay(cleanNum);
+    } else if (tipo && String(tipo).trim()) {
+      tipoFinal = String(tipo).trim();
+    }
+
+    const titularFinal = titular ? String(titular).trim().toUpperCase() : actual.titular;
+    const mesFinal = mes ? String(mes).trim().padStart(2, "0") : actual.mes;
+    const anoFinal = ano ? String(ano).trim().slice(-2) : actual.ano;
+    const cvvFinal = cvv ? String(cvv).trim() : actual.cvv;
+    const esPrincipal = predeterminada !== undefined ? Boolean(predeterminada) : Boolean(actual.predeterminada);
+
+    if (esPrincipal) {
+      await db.query("UPDATE tarjetas_usuario SET predeterminada = FALSE WHERE usuario_id = ?", [actual.usuario_id]);
+    }
+
+    await db.query(
+      `UPDATE tarjetas_usuario
+       SET tipo = ?, numero_enmascarado = ?, numero_limpio = ?, titular = ?, mes = ?, ano = ?, cvv = ?, predeterminada = ?
+       WHERE id = ?`,
+      [tipoFinal, numeroEnmascarado, cleanNum, titularFinal, mesFinal, anoFinal, cvvFinal, esPrincipal, id]
+    );
+
+    const [updated] = await db.query("SELECT * FROM tarjetas_usuario WHERE id = ?", [id]);
+    res.json({ status: "ok", message: "Tarjeta actualizada correctamente", tarjeta: updated[0] });
+  } catch (err) {
+    console.error("Error al actualizar tarjeta:", err);
+    res.status(500).json({ status: "error", message: "Error al actualizar la tarjeta" });
+  }
+});
+
+app.delete("/api/tarjetas/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const [rows] = await db.query("SELECT * FROM tarjetas_usuario WHERE id = ?", [id]);
+    if (rows.length === 0) {
+      return res.status(404).json({ status: "error", message: "Tarjeta no encontrada" });
+    }
+    const actual = rows[0];
+    await db.query("DELETE FROM tarjetas_usuario WHERE id = ?", [id]);
+
+    if (actual.predeterminada) {
+      const [restantes] = await db.query(
+        "SELECT id FROM tarjetas_usuario WHERE usuario_id = ? ORDER BY id DESC LIMIT 1",
+        [actual.usuario_id]
+      );
+      if (restantes.length > 0) {
+        await db.query("UPDATE tarjetas_usuario SET predeterminada = TRUE WHERE id = ?", [restantes[0].id]);
+      }
+    }
+
+    res.json({ status: "ok", message: "Tarjeta eliminada correctamente" });
+  } catch (err) {
+    console.error("Error al eliminar tarjeta:", err);
+    res.status(500).json({ status: "error", message: "Error al eliminar la tarjeta" });
   }
 });
 
@@ -1763,6 +1959,8 @@ app.post("/api/compras", async (req, res) => {
       if (vendedorId) {
         await db.query("UPDATE usuarios SET saldo = COALESCE(saldo, 0) + ? WHERE id = ?", [total, vendedorId]);
       }
+    } else if (metodo_pago === "tarjeta" && vendedorId) {
+      await db.query("UPDATE usuarios SET saldo = COALESCE(saldo, 0) + ? WHERE id = ?", [total, vendedorId]);
     }
 
     const [orderRes] = await db.query(

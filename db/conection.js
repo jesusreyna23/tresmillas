@@ -624,6 +624,33 @@ async function initProductosTable() {
   }
 }
 
+// Inicializar tabla 'tarjetas_usuario'
+async function initTarjetasTable() {
+  const createTarjetasSql = `
+    CREATE TABLE IF NOT EXISTS tarjetas_usuario (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      usuario_id INT NOT NULL,
+      tipo VARCHAR(50) NOT NULL DEFAULT 'Visa',
+      numero_enmascarado VARCHAR(30) NOT NULL,
+      numero_limpio VARCHAR(25) NOT NULL,
+      titular VARCHAR(120) NOT NULL,
+      mes VARCHAR(4) NOT NULL,
+      ano VARCHAR(4) NOT NULL,
+      cvv VARCHAR(6) NOT NULL DEFAULT '123',
+      predeterminada BOOLEAN DEFAULT FALSE,
+      fecha_creacion TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_tarjetas_usuario (usuario_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+  `;
+
+  try {
+    await pool.query(createTarjetasSql);
+    console.log("Tabla 'tarjetas_usuario' inicializada correctamente ✅");
+  } catch (err) {
+    console.error("Aviso al verificar tabla 'tarjetas_usuario':", err.message);
+  }
+}
+
 // Inicializar tablas 'ordenes' y 'notificaciones'
 async function initOrdenesYNotificacionesTables() {
   const createOrdenesSql = `
@@ -680,6 +707,7 @@ async function testConnection() {
     await initUsuariosTable();
     await initPuestosTable();
     await initPagosTable();
+    await initTarjetasTable();
     await initProductosTable();
     await initOrdenesYNotificacionesTables();
     return { ok: true, host: dbHost, database: dbName };
