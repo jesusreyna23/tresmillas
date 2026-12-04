@@ -1241,11 +1241,14 @@ app.post("/api/pagos/procesar-tarjeta", async (req, res) => {
         }
       } catch (mpErr) {
         console.error("Error al ejecutar Payment.create en Mercado Pago:", mpErr);
-        // Si el token es de prueba o falló por sandbox, se reporta claramente
+        const rawMsg = mpErr?.message || "";
+        const friendlyMsg = rawMsg.includes("Unauthorized use of live credentials")
+          ? "Estás usando credenciales de producción de Mercado Pago con una tarjeta de prueba. Configura tus 'Credenciales de prueba' en MERCADOPAGO_ACCESS_TOKEN y MERCADOPAGO_PUBLIC_KEY."
+          : "Mercado Pago no pudo procesar la tarjeta";
         return res.status(502).json({
           status: "error",
-          message: "Mercado Pago no pudo procesar la tarjeta",
-          error: mpErr.message,
+          message: friendlyMsg,
+          error: rawMsg,
         });
       }
     } else if (MP_ACCESS_TOKEN.includes("placeholder")) {
