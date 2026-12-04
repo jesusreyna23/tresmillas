@@ -18,11 +18,31 @@ const { MercadoPagoConfig, Payment, Preference } = require("mercadopago");
 // -------------------------------------------------------------
 let firebaseAdmin = null;
 let firebaseAdminReady = false;
+function normalizePrivateKey(rawKey) {
+  if (!rawKey) return "";
+  let key = String(rawKey).trim();
+  if (
+    (key.startsWith('"') && key.endsWith('"')) ||
+    (key.startsWith("'") && key.endsWith("'"))
+  ) {
+    key = key.slice(1, -1).trim();
+  }
+  key = key.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  // Handle single- or double-escaped \n sequences from env dashboards
+  while (key.includes("\\n")) {
+    key = key.replace(/\\n/g, "\n");
+  }
+  return key;
+}
+
 try {
   firebaseAdmin = require("firebase-admin");
   if (!firebaseAdmin.apps.length) {
     if (process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
       const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON);
+      if (serviceAccount && serviceAccount.private_key) {
+        serviceAccount.private_key = normalizePrivateKey(serviceAccount.private_key);
+      }
       firebaseAdmin.initializeApp({
         credential: firebaseAdmin.credential.cert(serviceAccount),
       });
@@ -36,7 +56,7 @@ try {
         credential: firebaseAdmin.credential.cert({
           projectId: process.env.FIREBASE_PROJECT_ID,
           clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
-          privateKey: process.env.FIREBASE_PRIVATE_KEY.replace(/\\n/g, "\n"),
+          privateKey: normalizePrivateKey(process.env.FIREBASE_PRIVATE_KEY),
         }),
       });
       firebaseAdminReady = true;
